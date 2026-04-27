@@ -612,6 +612,11 @@ ggml_backend_cuda_context::~ggml_backend_cuda_context() {
         if (cublas_handles[i] != nullptr) {
             CUBLAS_CHECK(cublasDestroy(cublas_handles[i]));
         }
+#ifdef GGML_HIP_HIPBLASLT
+        if (hipblaslt_handles[i] != nullptr) {
+            CUBLAS_CHECK(hipblasLtDestroy(hipblaslt_handles[i]));
+        }
+#endif // GGML_HIP_HIPBLASLT
     }
 }
 
@@ -1494,6 +1499,65 @@ struct cublas_force_compute_type {
     bool fp16 = false;
 };
 
+#ifdef GGML_HIP_HIPBLASLT
+// hipBLASLt equivalent of cublasGemmEx (op_a=T, op_b=N). Uses the default algorithm heuristic.
+// Workspace is allocated from the CUDA pool; the pool keeps it alive through the stream.
+void ggml_cuda_hipblaslt_gemm_ex(
+        ggml_backend_cuda_context & ctx, int device, cudaStream_t stream,
+        int64_t m, int64_t n, int64_t k,
+        const void * alpha,
+        const void * A, hipDataType a_type, int64_t lda,
+        const void * B, hipDataType b_type, int64_t ldb,
+        const void * beta,
+        void *       C, hipDataType c_type, int64_t ldc,
+        hipblasComputeType_t compute_type) {
+    const hipblasLtHandle_t handle = ctx.hipblaslt_handle(device);
+
+    hipblasLtMatmulDesc_t   op_desc = nullptr;
+    hipblasLtMatrixLayout_t a_desc  = nullptr;
+    hipblasLtMatrixLayout_t b_desc  = nullptr;
+    hipblasLtMatrixLayout_t c_desc  = nullptr;
+
+    // Scale type must match compute type. HIPBLAS_COMPUTE_16F uses HIP_R_16F, others use HIP_R_32F.
+    const hipDataType scale_type = (compute_type == HIPBLAS_COMPUTE_16F) ? HIP_R_16F : HIP_R_32F;
+    CUBLAS_CHECK(hipblasLtMatmulDescCreate(&op_desc, compute_type, scale_type));
+    const hipblasOperation_t op_t = HIPBLAS_OP_T;
+    const hipblasOperation_t op_n = HIPBLAS_OP_N;
+    CUBLAS_CHECK(hipblasLtMatmulDescSetAttribute(op_desc, HIPBLASLT_MATMUL_DESC_TRANSA, &op_t, sizeof(op_t)));
+    CUBLAS_CHECK(hipblasLtMatmulDescSetAttribute(op_desc, HIPBLASLT_MATMUL_DESC_TRANSB, &op_n, sizeof(op_n)));
+
+    // A is transposed: logical (m x k), physical (k x m) -> layout rows=k, cols=m
+    CUBLAS_CHECK(hipblasLtMatrixLayoutCreate(&a_desc, a_type, k, m, lda));
+    CUBLAS_CHECK(hipblasLtMatrixLayoutCreate(&b_desc, b_type, k, n, ldb));
+    CUBLAS_CHECK(hipblasLtMatrixLayoutCreate(&c_desc, c_type, m, n, ldc));
+
+    hipblasLtMatmulPreference_t pref = nullptr;
+    CUBLAS_CHECK(hipblasLtMatmulPreferenceCreate(&pref));
+    const size_t workspace_size = 32 * 1024 * 1024; // 32 MiB is the hipBLASLt recommended default
+    CUBLAS_CHECK(hipblasLtMatmulPreferenceSetAttribute(pref,
+        HIPBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES, &workspace_size, sizeof(workspace_size)));
+
+    hipblasLtMatmulHeuristicResult_t heuristic = {};
+    int returned = 0;
+    CUBLAS_CHECK(hipblasLtMatmulAlgoGetHeuristic(handle, op_desc,
+        a_desc, b_desc, c_desc, c_desc, pref, 1, &heuristic, &returned));
+    GGML_ASSERT(returned > 0 && "hipBLASLt found no matmul algorithm");
+
+    ggml_cuda_pool_alloc<char> workspace(ctx.pool(device), heuristic.workspaceSize);
+
+    CUBLAS_CHECK(hipblasLtMatmul(handle, op_desc,
+        alpha, A, a_desc, B, b_desc,
+        beta,  C, c_desc, C, c_desc,
+        &heuristic.algo, workspace.get(), heuristic.workspaceSize, stream));
+
+    CUBLAS_CHECK(hipblasLtMatmulPreferenceDestroy(pref));
+    CUBLAS_CHECK(hipblasLtMatrixLayoutDestroy(c_desc));
+    CUBLAS_CHECK(hipblasLtMatrixLayoutDestroy(b_desc));
+    CUBLAS_CHECK(hipblasLtMatrixLayoutDestroy(a_desc));
+    CUBLAS_CHECK(hipblasLtMatmulDescDestroy(op_desc));
+}
+#endif // GGML_HIP_HIPBLASLT
+
 static const cublas_force_compute_type & ggml_cuda_cublas_get_force_compute_type() {
     static const cublas_force_compute_type compute_type = [] {
         cublas_force_compute_type result;
@@ -1568,6 +1632,14 @@ static void ggml_cuda_op_mul_mat_cublas(
         const float alpha_f32 = 1.0f;
         const float beta_f32  = 0.0f;
 
+#ifdef GGML_HIP_HIPBLASLT
+        ggml_cuda_hipblaslt_gemm_ex(ctx, id, stream,
+            row_diff, src1_ncols, ne10,
+            &alpha_f32, src0_ptr,       HIP_R_16BF, ne00,
+                        src1_ptr,       HIP_R_16BF, ne10,
+            &beta_f32,  dst_bf16.get(), HIP_R_16BF, ldc,
+            HIPBLAS_COMPUTE_32F);
+#else
         CUBLAS_CHECK(cublasSetStream(ctx.cublas_handle(id), stream));
         CUBLAS_CHECK(
             cublasGemmEx(ctx.cublas_handle(id), CUBLAS_OP_T, CUBLAS_OP_N,
@@ -1577,6 +1649,7 @@ static void ggml_cuda_op_mul_mat_cublas(
                     &beta_f32,   dst_bf16.get(), CUDA_R_16BF, ldc,
                     CUBLAS_COMPUTE_32F,
                     CUBLAS_GEMM_DEFAULT_TENSOR_OP));
+#endif // GGML_HIP_HIPBLASLT
 
         const to_fp32_cuda_t to_fp32_cuda = ggml_get_to_fp32_cuda(GGML_TYPE_BF16);
         to_fp32_cuda(dst_bf16.get(), dst_dd_i, row_diff*src1_ncols, stream);
@@ -1613,6 +1686,14 @@ static void ggml_cuda_op_mul_mat_cublas(
         {
             const float alpha = 1.0f;
             const float beta = 0.0f;
+#ifdef GGML_HIP_HIPBLASLT
+            ggml_cuda_hipblaslt_gemm_ex(ctx, id, stream,
+                row_diff, src1_ncols, ne10,
+                &alpha, src0_ptr, HIP_R_16F, ne00,
+                        src1_ptr, HIP_R_16F, ne10,
+                &beta,  dst_dd_i, HIP_R_32F, ldc,
+                HIPBLAS_COMPUTE_32F);
+#else
             CUBLAS_CHECK(
                 cublasGemmEx(ctx.cublas_handle(id), CUBLAS_OP_T, CUBLAS_OP_N,
                         row_diff, src1_ncols, ne10,
@@ -1621,12 +1702,21 @@ static void ggml_cuda_op_mul_mat_cublas(
                         &beta,   dst_dd_i, CUDA_R_32F, ldc,
                         CUBLAS_COMPUTE_32F,
                         CUBLAS_GEMM_DEFAULT_TENSOR_OP));
+#endif // GGML_HIP_HIPBLASLT
         } else {
             ggml_cuda_pool_alloc<half> dst_f16(ctx.pool(id), row_diff*src1_ncols);
 
             const half alpha_f16 = 1.0f;
             const half beta_f16 = 0.0f;
 
+#ifdef GGML_HIP_HIPBLASLT
+            ggml_cuda_hipblaslt_gemm_ex(ctx, id, stream,
+                row_diff, src1_ncols, ne10,
+                &alpha_f16, src0_ptr,      HIP_R_16F, ne00,
+                            src1_ptr,      HIP_R_16F, ne10,
+                &beta_f16,  dst_f16.get(), HIP_R_16F, ldc,
+                HIPBLAS_COMPUTE_16F);
+#else
             CUBLAS_CHECK(
                 cublasGemmEx(ctx.cublas_handle(id), CUBLAS_OP_T, CUBLAS_OP_N,
                         row_diff, src1_ncols, ne10,
@@ -1635,6 +1725,7 @@ static void ggml_cuda_op_mul_mat_cublas(
                         &beta_f16,  dst_f16.get(), CUDA_R_16F, ldc,
                         CUBLAS_COMPUTE_16F,
                         CUBLAS_GEMM_DEFAULT_TENSOR_OP));
+#endif // GGML_HIP_HIPBLASLT
 
             const to_fp32_cuda_t to_fp32_cuda = ggml_get_to_fp32_cuda(GGML_TYPE_F16);
             to_fp32_cuda(dst_f16.get(), dst_dd_i, row_diff*src1_ncols, stream);

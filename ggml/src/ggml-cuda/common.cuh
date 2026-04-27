@@ -1357,6 +1357,9 @@ struct ggml_backend_cuda_context {
 
     cudaStream_t streams[GGML_CUDA_MAX_DEVICES][GGML_CUDA_MAX_STREAMS] = { { nullptr } };
     cublasHandle_t cublas_handles[GGML_CUDA_MAX_DEVICES] = {nullptr};
+#ifdef GGML_HIP_HIPBLASLT
+    hipblasLtHandle_t hipblaslt_handles[GGML_CUDA_MAX_DEVICES] = {nullptr};
+#endif // GGML_HIP_HIPBLASLT
 
     int curr_stream_no = 0;
 
@@ -1446,6 +1449,20 @@ struct ggml_backend_cuda_context {
         return cublas_handle(device);
     }
 
+#ifdef GGML_HIP_HIPBLASLT
+    hipblasLtHandle_t hipblaslt_handle(int device) {
+        if (hipblaslt_handles[device] == nullptr) {
+            ggml_cuda_set_device(device);
+            CUBLAS_CHECK(hipblasLtCreate(&hipblaslt_handles[device]));
+        }
+        return hipblaslt_handles[device];
+    }
+
+    hipblasLtHandle_t hipblaslt_handle() {
+        return hipblaslt_handle(device);
+    }
+#endif // GGML_HIP_HIPBLASLT
+
     // pool
     std::unique_ptr<ggml_cuda_pool> pools[GGML_CUDA_MAX_DEVICES][GGML_CUDA_MAX_STREAMS];
 
@@ -1462,6 +1479,19 @@ struct ggml_backend_cuda_context {
         return pool(device);
     }
 };
+
+#ifdef GGML_HIP_HIPBLASLT
+// hipBLASLt equivalent of cublasGemmEx (op_a=T, op_b=N). Implementation in ggml-cuda.cu.
+void ggml_cuda_hipblaslt_gemm_ex(
+        ggml_backend_cuda_context & ctx, int device, cudaStream_t stream,
+        int64_t m, int64_t n, int64_t k,
+        const void * alpha,
+        const void * A, hipDataType a_type, int64_t lda,
+        const void * B, hipDataType b_type, int64_t ldb,
+        const void * beta,
+        void *       C, hipDataType c_type, int64_t ldc,
+        hipblasComputeType_t compute_type);
+#endif // GGML_HIP_HIPBLASLT
 
 struct ggml_cuda_mm_fusion_args_host {
     const ggml_tensor * x_bias = nullptr;

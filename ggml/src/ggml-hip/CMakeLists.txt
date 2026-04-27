@@ -47,6 +47,10 @@ find_package(hip     REQUIRED)
 find_package(hipblas REQUIRED)
 find_package(rocblas REQUIRED)
 
+if (GGML_HIP_HIPBLASLT)
+    find_package(hipblaslt REQUIRED)
+endif()
+
 if (GGML_HIP_RCCL)
     find_package(rccl REQUIRED)
 endif()
@@ -154,6 +158,10 @@ if (NOT GGML_HIP_MMQ_MFMA)
     add_compile_definitions(GGML_HIP_NO_MMQ_MFMA)
 endif()
 
+if (GGML_HIP_HIPBLASLT)
+    add_compile_definitions(GGML_HIP_HIPBLASLT)
+endif()
+
 if (GGML_HIP_RCCL)
     add_compile_definitions(GGML_USE_NCCL) # RCCL has the same interface as NCCL.
 endif()
@@ -192,6 +200,10 @@ endif()
 
 if (GGML_HIP_RCCL)
     target_link_libraries(ggml-hip PRIVATE ggml-base roc::rccl)
+endif()
+
+if (GGML_HIP_HIPBLASLT)
+    target_link_libraries(ggml-hip PRIVATE roc::hipblaslt)
 endif()
 
 target_link_libraries(ggml-hip PRIVATE ggml-base hip::host roc::rocblas roc::hipblas)

@@ -322,11 +322,14 @@ bool ggml_cuda_should_use_mmq(enum ggml_type type, int cc, int64_t ne11, int64_t
     }
 
     if (amd_mfma_available(cc)) {
-        // As of ROCM 7.0 rocblas/tensile performs very poorly on CDNA3 and hipblaslt (via ROCBLAS_USE_HIPBLASLT)
-        // performs better but is currently suffering from a crash on this architecture.
-        // TODO: Revisit when hipblaslt is fixed on CDNA3
         if (GGML_CUDA_CC_IS_CDNA3(cc)) {
+#ifdef GGML_HIP_HIPBLASLT
+            // hipBLASLt is stable on CDNA3 as of ROCm 7.2.2 and outperforms MMQ for larger batches.
+            // Fall through to the standard heuristic below.
+#else
+            // rocblas/tensile performs very poorly on CDNA3, so MMQ is preferred when hipBLASLt is unavailable.
             return true;
+#endif // GGML_HIP_HIPBLASLT
         }
         if (n_experts > 64 || ne11 <= 128) {
             return true;
