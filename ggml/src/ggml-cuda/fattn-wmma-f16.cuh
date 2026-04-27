@@ -7,19 +7,19 @@
 #endif // defined(GGML_USE_MUSA)
 
 #if defined(GGML_HIP_ROCWMMA_FATTN)
-#if defined(CDNA) && (ROCWMMA_VERSION_MAJOR < 2 || ROCWMMA_VERSION_MINOR > 0 || ROCWMMA_VERSION_PATCH > 0)
+#if defined(CDNA) && !(ROCWMMA_VERSION_MAJOR == 2 && ROCWMMA_VERSION_MINOR == 0 && ROCWMMA_VERSION_PATCH == 0)
 #define GGML_USE_WMMA_FATTN
 #elif defined(CDNA)
-#warning "rocwmma fattn on CDNA is broken on rocwmma v2.0.0, expect degraded performance"
-#endif // defined(CDNA) && (ROCWMMA_VERSION_MAJOR < 2 || ROCWMMA_VERSION_MINOR > 0 || ROCWMMA_VERSION_PATCH > 0)
+#warning "rocwmma fattn on CDNA is broken on rocwmma v2.0.0, upgrade to v2.2.0+ (ROCm 7.2.2)"
+#endif
 #if defined(RDNA3)
 #define GGML_USE_WMMA_FATTN
 #endif // defined(RDNA3)
-#if defined(RDNA4) && ROCWMMA_VERSION_MAJOR > 1
+#if defined(RDNA4) && ROCWMMA_VERSION_MAJOR >= 2
 #define GGML_USE_WMMA_FATTN
 #elif defined(RDNA4)
-#warning "rocwmma fattn is not supported on RDNA4 on rocwmma < v2.0.0, expect degraded performance"
-#endif // defined(RDNA4) && ROCWMMA_VERSION_MAJOR > 1
+#warning "rocwmma fattn requires rocwmma >= v2.0.0 for RDNA4, upgrade to ROCm 7.2.2+"
+#endif
 #endif // defined(GGML_HIP_ROCWMMA_FATTN)
 
 // WMMA flash attention requires FP16 matrix instructions to be available for ggml code.
@@ -31,17 +31,17 @@ static bool ggml_cuda_should_use_wmma_fattn(const int cc) {
         GGML_CUDA_CC_IS_RDNA3(cc) || GGML_CUDA_CC_IS_MTHREADS(cc)) {
         return true;
     } else if (GGML_CUDA_CC_IS_CDNA(cc)){
-#if defined(GGML_HIP_ROCWMMA_FATTN) && (ROCWMMA_VERSION_MAJOR < 2 || ROCWMMA_VERSION_MINOR > 0 || ROCWMMA_VERSION_PATCH > 0)
+#if defined(GGML_HIP_ROCWMMA_FATTN) && !(ROCWMMA_VERSION_MAJOR == 2 && ROCWMMA_VERSION_MINOR == 0 && ROCWMMA_VERSION_PATCH == 0)
         return true;
 #else
         return false;
-#endif // defined(GGML_HIP_ROCWMMA_FATTN) (ROCWMMA_VERSION_MAJOR < 2 || ROCWMMA_VERSION_MINOR > 0 || ROCWMMA_VERSION_PATCH > 0)
+#endif
     } else if (GGML_CUDA_CC_IS_RDNA4(cc)) {
-#if defined(GGML_HIP_ROCWMMA_FATTN) && ROCWMMA_VERSION_MAJOR > 1
+#if defined(GGML_HIP_ROCWMMA_FATTN) && ROCWMMA_VERSION_MAJOR >= 2
         return true;
 #else
         return false;
-#endif // defined(GGML_HIP_ROCWMMA_FATTN) && ROCWMMA_VERSION_MAJOR > 1
+#endif
     } else {
         return false;
     }

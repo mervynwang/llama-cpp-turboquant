@@ -55,7 +55,19 @@ if (${hip_VERSION} VERSION_LESS 6.1)
     message(FATAL_ERROR "At least ROCM/HIP V6.1 is required")
 endif()
 
+if (CXX_IS_HIPCC AND ${hip_VERSION} VERSION_GREATER_EQUAL 7.2)
+    message(FATAL_ERROR "hipcc is deprecated in ROCm 7.2+. Use AMD Clang directly:\n"
+            "  cmake -DCMAKE_HIP_COMPILER=${ROCM_PATH}/llvm/bin/clang++ ...\n"
+            "Or set GPU_TARGETS and let CMake detect the HIP compiler automatically.")
+endif()
+
 message(STATUS "HIP and hipBLAS found")
+
+set(GGML_ROCM72 FALSE)
+if (${hip_VERSION} VERSION_GREATER_EQUAL 7.2 AND NOT GGML_HIP_NO_ROCM72_DEFAULTS)
+    set(GGML_ROCM72 TRUE)
+    message(STATUS "ROCm >= 7.2 detected: applying enhanced defaults (disable with -DGGML_HIP_NO_ROCM72_DEFAULTS=ON)")
+endif()
 
 file(GLOB   GGML_HEADERS_ROCM "../ggml-cuda/*.cuh")
 list(APPEND GGML_HEADERS_ROCM "../../include/ggml-cuda.h")
@@ -126,11 +138,11 @@ if (GGML_CUDA_NO_PEER_COPY)
     add_compile_definitions(GGML_CUDA_NO_PEER_COPY)
 endif()
 
-if (GGML_HIP_GRAPHS)
+if (GGML_HIP_GRAPHS OR GGML_ROCM72)
     add_compile_definitions(GGML_HIP_GRAPHS)
 endif()
 
-if (GGML_HIP_NO_VMM)
+if (GGML_HIP_NO_VMM AND NOT GGML_ROCM72)
     add_compile_definitions(GGML_HIP_NO_VMM)
 endif()
 
@@ -164,6 +176,14 @@ if (CXX_IS_HIPCC)
     target_link_libraries(ggml-hip PRIVATE hip::device)
 else()
     set_source_files_properties(${GGML_SOURCES_ROCM} PROPERTIES LANGUAGE HIP)
+endif()
+
+if (GGML_ROCM72 AND NOT CXX_IS_HIPCC)
+    list(LENGTH CMAKE_HIP_ARCHITECTURES _num_archs)
+    if (_num_archs GREATER 1)
+        set(CMAKE_HIP_FLAGS "${CMAKE_HIP_FLAGS} -foffload-lto=thin")
+        message(STATUS "ThinLTO enabled for multi-arch HIP build (${_num_archs} targets)")
+    endif()
 endif()
 
 if (GGML_STATIC)
